@@ -1,11 +1,14 @@
 use crate::recipe::read_recipe_file_content::read_parameter_file_content;
-use crate::recipe::template_recipe::render_recipe_content_with_params;
+use crate::recipe::template_recipe::{
+    render_recipe_content_with_params, render_recipe_content_with_structured_params,
+};
 use crate::recipe::validate_recipe::validate_recipe_template_from_content;
 use crate::recipe::{
     Recipe, RecipeParameter, RecipeParameterInputType, RecipeParameterRequirement,
     BUILT_IN_RECIPE_DIR_PARAM,
 };
 use anyhow::Result;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -32,16 +35,99 @@ where
         validate_recipe_template_from_content(&recipe_content, Some(recipe_dir_str.clone()))?
             .parameters;
 
-    let (params_for_template, missing_params) =
-        apply_values_to_parameters(&params, recipe_parameters, &recipe_dir_str, user_prompt_fn)?;
+    let has_structured_params = recipe_parameters.as_ref().is_some_and(|params| {
+        params.iter().any(|p| {
+            matches!(
+                p.input_type,
+                RecipeParameterInputType::Object | RecipeParameterInputType::Array
+            )
+        })
+    });
+
+    let (params_for_template, missing_params) = apply_values_to_parameters(
+        &params,
+        recipe_parameters.clone(),
+        &recipe_dir_str,
+        user_prompt_fn,
+    )?;
 
     let rendered_content = if missing_params.is_empty() {
-        render_recipe_content_with_params(&recipe_content, &params_for_template)?
+        if has_structured_params {
+            let structured_map =
+                to_structured_params(&params_for_template, recipe_parameters.as_deref())?;
+            render_recipe_content_with_structured_params(&recipe_content, &structured_map)?
+        } else {
+            render_recipe_content_with_params(&recipe_content, &params_for_template)?
+        }
     } else {
         String::new()
     };
 
     Ok((rendered_content, missing_params))
+}
+
+fn to_structured_params(
+    string_map: &HashMap<String, String>,
+    recipe_parameters: Option<&[RecipeParameter]>,
+) -> Result<HashMap<String, Value>> {
+    let structured_keys: HashMap<&str, &RecipeParameterInputType> = recipe_parameters
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.input_type,
+                RecipeParameterInputType::Object | RecipeParameterInputType::Array
+            )
+        })
+        .map(|p| (p.key.as_str(), &p.input_type))
+        .collect();
+
+    string_map
+        .iter()
+        .map(|(k, v)| {
+            let value = if let Some(input_type) = structured_keys.get(k.as_str()) {
+                let parsed: Value = serde_json::from_str(v).map_err(|e| {
+                    anyhow::anyhow!(
+                        "Parameter '{}' has input_type {} but value is not valid JSON: {}",
+                        k,
+                        input_type,
+                        e
+                    )
+                })?;
+                match input_type {
+                    RecipeParameterInputType::Object if !parsed.is_object() => {
+                        anyhow::bail!(
+                            "Parameter '{}' has input_type object but received {}",
+                            k,
+                            json_type_name(&parsed)
+                        )
+                    }
+                    RecipeParameterInputType::Array if !parsed.is_array() => {
+                        anyhow::bail!(
+                            "Parameter '{}' has input_type array but received {}",
+                            k,
+                            json_type_name(&parsed)
+                        )
+                    }
+                    _ => parsed,
+                }
+            } else {
+                Value::String(v.clone())
+            };
+            Ok((k.clone(), value))
+        })
+        .collect()
+}
+
+fn json_type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
 }
 
 pub fn build_recipe_from_template<F>(
