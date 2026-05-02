@@ -245,9 +245,10 @@ fn parse_skill_content(content: &str, path: &Path, global: bool) -> Option<Sourc
         name,
         description: metadata.description,
         content: body,
-        directory: path.to_string_lossy().into_owned(),
+        path: path.to_string_lossy().into_owned(),
         global,
         supporting_files: Vec::new(),
+        properties: std::collections::HashMap::new(),
     })
 }
 

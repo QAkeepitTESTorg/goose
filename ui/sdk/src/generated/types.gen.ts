@@ -632,12 +632,24 @@ export type CreateSourceRequest = {
      * Absolute path to the project root. Required when `global` is false.
      */
     projectDir?: string | null;
+    /**
+     * Project source ID. When set with `global: false`, the backend resolves
+     * the project's first working directory automatically. Takes precedence
+     * over `project_dir`.
+     */
+    projectId?: string | null;
+    /**
+     * Arbitrary key/value metadata.
+     */
+    properties?: {
+        [key: string]: unknown;
+    };
 };
 
 /**
  * The type of source entity.
  */
-export type SourceType = 'skill' | 'builtinSkill' | 'recipe' | 'subrecipe' | 'agent';
+export type SourceType = 'skill' | 'builtinSkill' | 'recipe' | 'subrecipe' | 'agent' | 'project';
 
 export type CreateSourceResponse = {
     source: SourceEntry;
@@ -653,10 +665,12 @@ export type SourceEntry = {
     description: string;
     content: string;
     /**
-     * Absolute path to the source on disk. A directory for skills, a file for
-     * recipes and agents.
+     * Stable on-disk path identifying this source. Pass it back to
+     * update/delete/export to operate on this entry. The shape varies by
+     * source type: skills use the directory containing `SKILL.md`, projects
+     * and recipes use the markdown file path itself.
      */
-    directory: string;
+    path: string;
     /**
      * True when the source lives in the user's global sources directory; false
      * when it lives inside a specific project.
@@ -667,6 +681,13 @@ export type SourceEntry = {
      * Only skills currently populate this; empty for other source types.
      */
     supportingFiles?: Array<string>;
+    /**
+     * Arbitrary key/value pairs for type-specific metadata (e.g. icon, color,
+     * preferredProvider for projects). Stored in the frontmatter.
+     */
+    properties?: {
+        [key: string]: unknown;
+    };
 };
 
 /**
@@ -679,6 +700,11 @@ export type SourceEntry = {
 export type ListSourcesRequest = {
     type?: SourceType | null;
     projectDir?: string | null;
+    /**
+     * When true, also scan the working directories of all known projects for
+     * project-scoped sources (e.g. skills stored under `{workingDir}/.agents/skills/`).
+     */
+    includeProjectSources?: boolean;
 };
 
 export type ListSourcesResponse = {
@@ -694,6 +720,14 @@ export type UpdateSourceRequest = {
     name: string;
     description: string;
     content: string;
+    /**
+     * Arbitrary key/value metadata. When non-empty, replaces all existing
+     * properties on the source. Used for type-specific fields like project
+     * icon/color/workingDirs.
+     */
+    properties?: {
+        [key: string]: unknown;
+    };
 };
 
 export type UpdateSourceResponse = {

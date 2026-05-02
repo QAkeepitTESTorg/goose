@@ -93,6 +93,7 @@ vi.mock("../PromptEditor", () => ({
 function makeEditingProject(overrides: Partial<ProjectInfo> = {}): ProjectInfo {
   return {
     id: "proj-1",
+    path: "/tmp/projects/proj-1.md",
     name: "My Project",
     description: "A test project",
     prompt: "Do the thing",
@@ -104,9 +105,6 @@ function makeEditingProject(overrides: Partial<ProjectInfo> = {}): ProjectInfo {
     useWorktrees: false,
     order: 0,
     archivedAt: null,
-    createdAt: "2024-01-01",
-    updatedAt: "2024-01-01",
-    artifactsDir: "/home/user/code/.goose",
     ...overrides,
   };
 }
