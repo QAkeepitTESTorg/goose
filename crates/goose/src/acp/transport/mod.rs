@@ -17,11 +17,13 @@ use axum::{
 };
 use serde_json::Value;
 use tower_http::cors::{Any, CorsLayer};
+use url::form_urlencoded;
 
 use crate::acp::server_factory::AcpServer;
 
 pub(crate) const HEADER_CONNECTION_ID: &str = "Acp-Connection-Id";
 pub(crate) const HEADER_SESSION_ID: &str = "Acp-Session-Id";
+pub(crate) const HEADER_SECRET_KEY: &str = "X-Goose-Secret-Key";
 pub(crate) const EVENT_STREAM_MIME_TYPE: &str = "text/event-stream";
 pub(crate) const JSON_MIME_TYPE: &str = "application/json";
 
@@ -94,32 +96,80 @@ async fn health() -> &'static str {
     "ok"
 }
 
-pub fn create_router(server: Arc<AcpServer>) -> Router {
+pub fn create_router(server: Arc<AcpServer>, secret_key: Option<String>) -> Router {
     let registry = Arc::new(connection::ConnectionRegistry::new(server));
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
-        .allow_headers([
-            header::CONTENT_TYPE,
-            header::ACCEPT,
-            HeaderName::from_static("acp-connection-id"),
-            HeaderName::from_static("acp-session-id"),
-            header::SEC_WEBSOCKET_VERSION,
-            header::SEC_WEBSOCKET_KEY,
-            header::CONNECTION,
-            header::UPGRADE,
-        ])
-        .expose_headers([
-            HeaderName::from_static("acp-connection-id"),
-            HeaderName::from_static("acp-session-id"),
-        ]);
+    let cors = if secret_key.is_some() {
+        CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+            .allow_headers([
+                header::CONTENT_TYPE,
+                header::ACCEPT,
+                HeaderName::from_static("acp-connection-id"),
+                HeaderName::from_static("acp-session-id"),
+                HeaderName::from_static("x-goose-secret-key"),
+                header::SEC_WEBSOCKET_VERSION,
+                header::SEC_WEBSOCKET_KEY,
+                header::CONNECTION,
+                header::UPGRADE,
+            ])
+            .expose_headers([
+                HeaderName::from_static("acp-connection-id"),
+                HeaderName::from_static("acp-session-id"),
+            ])
+    } else {
+        CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+            .allow_headers([
+                header::CONTENT_TYPE,
+                header::ACCEPT,
+                HeaderName::from_static("acp-connection-id"),
+                HeaderName::from_static("acp-session-id"),
+                header::SEC_WEBSOCKET_VERSION,
+                header::SEC_WEBSOCKET_KEY,
+                header::CONNECTION,
+                header::UPGRADE,
+            ])
+            .expose_headers([
+                HeaderName::from_static("acp-connection-id"),
+                HeaderName::from_static("acp-session-id"),
+            ])
+    };
 
-    Router::new()
+    let mut router = Router::new()
         .route("/health", get(health))
         .route("/status", get(health))
         .route("/acp", post(http::handle_post).with_state(registry.clone()))
         .route("/acp", get(handle_get).with_state(registry.clone()))
-        .route("/acp", delete(http::handle_delete).with_state(registry))
-        .layer(cors)
+        .route("/acp", delete(http::handle_delete).with_state(registry));
+
+    if let Some(key) = secret_key {
+        router = router.layer(axum::middleware::from_fn(
+            move |req: Request<Body>, next: axum::middleware::Next| {
+                let key = key.clone();
+                async move {
+                    let auth_header = req
+                        .headers()
+                        .get(HEADER_SECRET_KEY)
+                        .and_then(|v| v.to_str().ok());
+
+                    let query_secret = req.uri().query().and_then(|q| {
+                        form_urlencoded::parse(q.as_bytes())
+                            .find(|(k, _)| k == "secret")
+                            .map(|(_, v)| v.into_owned())
+                    });
+
+                    if auth_header == Some(&key) || query_secret == Some(key) {
+                        Ok(next.run(req).await)
+                    } else {
+                        Err(axum::http::StatusCode::UNAUTHORIZED)
+                    }
+                }
+            },
+        ));
+    }
+
+    router.layer(cors)
 }

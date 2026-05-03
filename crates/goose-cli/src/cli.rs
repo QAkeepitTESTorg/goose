@@ -748,6 +748,13 @@ enum Command {
         port: u16,
 
         #[arg(
+            long = "secret-key",
+            env = "GOOSE_SECRET_KEY",
+            help = "Secret key for client authentication (X-Goose-Secret-Key)"
+        )]
+        secret_key: Option<String>,
+
+        #[arg(
             long = "with-builtin",
             value_name = "NAME",
             help = "Add builtin extensions by name (e.g., 'developer' or multiple: 'developer,github')",
@@ -1066,7 +1073,12 @@ async fn handle_mcp_command(server: McpCommand) -> Result<()> {
     Ok(())
 }
 
-async fn handle_serve_command(host: String, port: u16, builtins: Vec<String>) -> Result<()> {
+async fn handle_serve_command(
+    host: String,
+    port: u16,
+    secret_key: Option<String>,
+    builtins: Vec<String>,
+) -> Result<()> {
     use goose::acp::server_factory::{AcpServer, AcpServerFactoryConfig};
     use goose::acp::transport::create_router;
     use goose::config::paths::Paths;
@@ -1086,7 +1098,7 @@ async fn handle_serve_command(host: String, port: u16, builtins: Vec<String>) ->
         config_dir: Paths::config_dir(),
         goose_platform: GoosePlatform::GooseCli,
     }));
-    let router = create_router(server);
+    let router = create_router(server, secret_key);
 
     let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
     info!("Starting ACP server on {}", addr);
@@ -1775,8 +1787,9 @@ pub async fn cli() -> anyhow::Result<()> {
         Some(Command::Serve {
             host,
             port,
+            secret_key,
             builtins,
-        }) => handle_serve_command(host, port, builtins).await,
+        }) => handle_serve_command(host, port, secret_key, builtins).await,
         Some(Command::Session {
             command: Some(cmd), ..
         }) => handle_session_subcommand(cmd).await,

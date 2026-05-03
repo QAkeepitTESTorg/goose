@@ -16,7 +16,7 @@ This is the completely free, zero-dependency path to using goose. Your code neve
 
 ## How it works
 
-goose now embeds llama.cpp directly into its runtime. When you select the **Local** provider, goose downloads a quantized [GGUF](https://huggingface.co/docs/hub/en/gguf) model from HuggingFace, loads it into your GPU (or CPU) memory, and runs inference in-process. 
+goose now embeds llama.cpp directly into its runtime. When you select the **Local** provider, goose downloads a quantized [GGUF](https://huggingface.co/docs/hub/en/gguf) model from HuggingFace, loads it into your GPU (or CPU) memory, and runs inference in-process.
 
 There's no separate server to start, no port to configure, no background daemon.
 
