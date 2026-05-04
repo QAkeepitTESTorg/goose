@@ -2,6 +2,8 @@ import { create } from "zustand";
 import {
   acpCreateSession,
   acpListSessions,
+  acpPrepareSession,
+  acpSetModel,
   type AcpSessionInfo,
 } from "@/shared/api/acp";
 import type { Session } from "@/shared/types/chat";
@@ -74,8 +76,26 @@ interface CreateSessionOpts {
   modelName?: string;
 }
 
+export interface SessionBindingModel {
+  id: string;
+  name?: string;
+}
+
+interface PrepareSessionBindingArgs {
+  sessionId: string;
+  providerId: string;
+  workingDir: string;
+  personaId?: string;
+  projectId?: string | null;
+  model?: SessionBindingModel | null;
+}
+
 interface ChatSessionStoreActions {
   createSession: (opts?: CreateSessionOpts) => Promise<ChatSession>;
+  createLocalSession: (
+    opts?: Omit<CreateSessionOpts, "workingDir">,
+  ) => ChatSession;
+  prepareSessionBinding: (args: PrepareSessionBindingArgs) => Promise<void>;
   loadSessions: () => Promise<void>;
   updateSession: (id: string, patch: Partial<ChatSession>) => void;
   addSession: (session: ChatSession) => void;
@@ -119,6 +139,41 @@ function sortByUpdatedAtDesc(sessions: ChatSession[]): ChatSession[] {
   );
 }
 
+function mergeAcpSessionsWithLocalState(
+  currentSessions: ChatSession[],
+  acpSessions: AcpSessionInfo[],
+): ChatSession[] {
+  const localSessionByAcpId = new Map<string, ChatSession>();
+  for (const session of currentSessions) {
+    if (session.acpSessionId && session.id !== session.acpSessionId) {
+      localSessionByAcpId.set(session.acpSessionId, session);
+    }
+  }
+
+  const localOnlySessions = currentSessions.filter(
+    (session) => !session.acpSessionId,
+  );
+  const mergedAcpSessions = acpSessions.map((session) => {
+    const chatSession = acpSessionToChatSession(session);
+    const localSession = localSessionByAcpId.get(session.sessionId);
+
+    if (!localSession) {
+      return chatSession;
+    }
+
+    return {
+      ...chatSession,
+      id: localSession.id,
+      modelName:
+        localSession.modelId === chatSession.modelId
+          ? localSession.modelName
+          : undefined,
+    };
+  });
+
+  return sortByUpdatedAtDesc([...localOnlySessions, ...mergedAcpSessions]);
+}
+
 export function sessionToChatSession(session: Session): ChatSession {
   return {
     id: session.id,
@@ -154,7 +209,7 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
     const { sessionId } = await acpCreateSession(providerId, opts.workingDir, {
       personaId: opts.personaId,
       modelId: opts.modelId,
-      projectId: opts.projectId,
+      ...(opts.projectId ? { projectId: opts.projectId } : {}),
     });
     const chatSession: ChatSession = {
       id: sessionId,
@@ -173,12 +228,77 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
     return chatSession;
   },
 
+  createLocalSession: (opts) => {
+    const now = new Date().toISOString();
+    const chatSession: ChatSession = {
+      id: crypto.randomUUID(),
+      title: opts?.title ?? DEFAULT_CHAT_TITLE,
+      projectId: opts?.projectId,
+      providerId: opts?.providerId ?? "goose",
+      personaId: opts?.personaId,
+      modelId: opts?.modelId,
+      modelName: opts?.modelName,
+      createdAt: now,
+      updatedAt: now,
+      messageCount: 0,
+    };
+    set((state) => ({ sessions: [chatSession, ...state.sessions] }));
+    return chatSession;
+  },
+
+  prepareSessionBinding: async ({
+    sessionId,
+    providerId,
+    workingDir,
+    personaId,
+    projectId,
+    model,
+  }) => {
+    const sessionBeforePrepare = get().getSession(sessionId);
+    const gooseSessionId = await acpPrepareSession(
+      sessionId,
+      providerId,
+      workingDir,
+      {
+        personaId,
+        ...(projectId ? { projectId } : {}),
+        ...(!sessionBeforePrepare?.acpSessionId ? { knownNew: true } : {}),
+      },
+    );
+    if (
+      gooseSessionId &&
+      get().getSession(sessionId)?.acpSessionId !== gooseSessionId
+    ) {
+      get().updateSession(sessionId, { acpSessionId: gooseSessionId });
+    }
+    if (!model?.id) {
+      return;
+    }
+
+    const liveSession = get().getSession(sessionId);
+    const modelAlreadyApplied =
+      Boolean(sessionBeforePrepare?.acpSessionId) &&
+      liveSession?.modelId === model.id &&
+      liveSession?.modelName === model.name;
+
+    if (modelAlreadyApplied) {
+      return;
+    }
+
+    await acpSetModel(sessionId, model.id);
+    get().updateSession(sessionId, {
+      modelId: model.id,
+      modelName: model.name,
+    });
+  },
+
   loadSessions: async () => {
     set({ isLoading: true });
     try {
       const acpSessions = await acpListSessions();
-      const sessions = sortByUpdatedAtDesc(
-        acpSessions.map(acpSessionToChatSession),
+      const sessions = mergeAcpSessionsWithLocalState(
+        get().sessions,
+        acpSessions,
       );
       const activeSessionId = get().activeSessionId;
       const activeSessionStillExists =

@@ -4,10 +4,14 @@ import { useChatSessionStore, type ChatSession } from "../chatSessionStore";
 
 const mockAcpCreateSession = vi.fn();
 const mockAcpListSessions = vi.fn();
+const mockAcpPrepareSession = vi.fn();
+const mockAcpSetModel = vi.fn();
 
 vi.mock("@/shared/api/acp", () => ({
   acpCreateSession: (...args: unknown[]) => mockAcpCreateSession(...args),
   acpListSessions: (...args: unknown[]) => mockAcpListSessions(...args),
+  acpPrepareSession: (...args: unknown[]) => mockAcpPrepareSession(...args),
+  acpSetModel: (...args: unknown[]) => mockAcpSetModel(...args),
 }));
 
 vi.mock("@/shared/api/acpApi", () => ({
@@ -83,6 +87,92 @@ describe("chatSessionStore", () => {
         modelName: "GPT-4.1",
       });
       expect(useChatSessionStore.getState().sessions).toContainEqual(session);
+    });
+  });
+
+  describe("createLocalSession", () => {
+    it("creates an unbacked local draft session without touching ACP", () => {
+      const session = useChatSessionStore.getState().createLocalSession({
+        title: "New Chat",
+        projectId: "project-1",
+        providerId: "openai",
+        modelId: "gpt-4.1",
+        modelName: "GPT-4.1",
+      });
+
+      expect(mockAcpCreateSession).not.toHaveBeenCalled();
+      expect(session).toMatchObject({
+        title: "New Chat",
+        projectId: "project-1",
+        providerId: "openai",
+        modelId: "gpt-4.1",
+        modelName: "GPT-4.1",
+        messageCount: 0,
+      });
+      expect(session.acpSessionId).toBeUndefined();
+      expect(useChatSessionStore.getState().sessions[0]).toEqual(session);
+    });
+  });
+
+  describe("prepareSessionBinding", () => {
+    it("binds an unbacked local session through ACP and applies the model", async () => {
+      mockAcpPrepareSession.mockResolvedValue("goose-session-1");
+      mockAcpSetModel.mockResolvedValue(undefined);
+      const session = useChatSessionStore.getState().createLocalSession({
+        title: "Local Chat",
+        providerId: "openai",
+      });
+
+      await useChatSessionStore.getState().prepareSessionBinding({
+        sessionId: session.id,
+        providerId: "openai",
+        workingDir: "/tmp/project",
+        personaId: "persona-1",
+        projectId: "project-1",
+        model: { id: "gpt-4.1", name: "GPT-4.1" },
+      });
+
+      expect(mockAcpPrepareSession).toHaveBeenCalledWith(
+        session.id,
+        "openai",
+        "/tmp/project",
+        {
+          personaId: "persona-1",
+          projectId: "project-1",
+          knownNew: true,
+        },
+      );
+      expect(mockAcpSetModel).toHaveBeenCalledWith(session.id, "gpt-4.1");
+      expect(
+        useChatSessionStore.getState().getSession(session.id),
+      ).toMatchObject({
+        acpSessionId: "goose-session-1",
+        modelId: "gpt-4.1",
+        modelName: "GPT-4.1",
+      });
+    });
+
+    it("skips setting an already-applied model on an ACP-backed session", async () => {
+      mockAcpPrepareSession.mockResolvedValue("session-1");
+      const session = seedSession({
+        modelId: "gpt-4.1",
+        modelName: "GPT-4.1",
+      });
+
+      await useChatSessionStore.getState().prepareSessionBinding({
+        sessionId: session.id,
+        providerId: "openai",
+        workingDir: "/tmp/project",
+        model: { id: "gpt-4.1", name: "GPT-4.1" },
+      });
+
+      expect(mockAcpPrepareSession).toHaveBeenCalledWith(
+        session.id,
+        "openai",
+        "/tmp/project",
+        { personaId: undefined },
+      );
+      expect(mockAcpSetModel).not.toHaveBeenCalled();
     });
   });
 
@@ -186,6 +276,78 @@ describe("chatSessionStore", () => {
       expect(state.sessions).toHaveLength(1);
       expect(state.sessions[0].id).toBe("acp-1");
       expect(state.activeSessionId).toBeNull();
+    });
+
+    it("keeps unbacked local draft sessions during ACP refresh", async () => {
+      const localSession = useChatSessionStore.getState().createLocalSession({
+        title: "Local Draft",
+        projectId: "project-1",
+      });
+      useChatSessionStore.getState().setActiveSession(localSession.id);
+
+      mockAcpListSessions.mockResolvedValue([
+        {
+          sessionId: "acp-1",
+          title: "ACP Session",
+          updatedAt: "2026-04-02",
+          createdAt: "2026-04-02",
+          archivedAt: null,
+          userSetName: false,
+          messageCount: 1,
+          providerId: null,
+          modelId: null,
+        },
+      ]);
+
+      await useChatSessionStore.getState().loadSessions();
+
+      const state = useChatSessionStore.getState();
+      expect(state.sessions.map((session) => session.id)).toContain(
+        localSession.id,
+      );
+      expect(state.activeSessionId).toBe(localSession.id);
+    });
+
+    it("keeps a bound optimistic session on its local id during ACP refresh", async () => {
+      const localSession = useChatSessionStore.getState().createLocalSession({
+        title: "Local Draft",
+        projectId: "project-1",
+        modelId: "gpt-4.1",
+        modelName: "GPT-4.1",
+      });
+      useChatSessionStore.getState().updateSession(localSession.id, {
+        acpSessionId: "goose-session-1",
+      });
+      useChatSessionStore.getState().setActiveSession(localSession.id);
+
+      mockAcpListSessions.mockResolvedValue([
+        {
+          sessionId: "goose-session-1",
+          title: "ACP Session",
+          updatedAt: "2026-04-02",
+          createdAt: "2026-04-02",
+          archivedAt: null,
+          userSetName: false,
+          messageCount: 1,
+          projectId: "project-1",
+          providerId: "openai",
+          modelId: "gpt-4.1",
+        },
+      ]);
+
+      await useChatSessionStore.getState().loadSessions();
+
+      const state = useChatSessionStore.getState();
+      expect(state.sessions).toHaveLength(1);
+      expect(state.sessions[0]).toMatchObject({
+        id: localSession.id,
+        acpSessionId: "goose-session-1",
+        title: "ACP Session",
+        modelId: "gpt-4.1",
+        modelName: "GPT-4.1",
+        messageCount: 1,
+      });
+      expect(state.activeSessionId).toBe(localSession.id);
     });
 
     it("sets isLoading during fetch", async () => {
